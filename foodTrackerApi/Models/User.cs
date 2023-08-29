@@ -3,11 +3,15 @@ using System.Text.Json.Serialization;
 
 namespace foodTrackerApi.Models
 {
-    public class User
+    public class User : DynamoBaseModel
     {
         [JsonProperty("custom:householdId")]
         [JsonPropertyName("custom:householdId")]
-        public string HouseholdId { get; set; }
+        public string CurrentHousehold { get; set; }
+
+        [JsonProperty("households")]
+        [JsonPropertyName("households")]
+        public List<UserHousehold> Households { get; set; }
 
         [JsonPropertyName("given_name")]
         [JsonProperty("given_name")]

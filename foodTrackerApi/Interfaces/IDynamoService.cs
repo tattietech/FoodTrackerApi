@@ -19,5 +19,7 @@ namespace foodTrackerApi.Interfaces
         Task<DynamoServiceResponse> DeleteStorage(string household, string storageId);
 
         Task<DynamoServiceResponse> GetInvites(string email);
+
+        Task<DynamoServiceResponse> GetUser(string email);
     }
 }

@@ -63,7 +63,7 @@ public class Function
             case "GET":
                 user = await GetUserInfo(key);
 
-                if (string.IsNullOrEmpty(user.HouseholdId))
+                if (string.IsNullOrEmpty(user.CurrentHousehold))
                     break;
 
                 if (path == "food")
@@ -72,7 +72,7 @@ public class Function
                     if (!gotStorage)
                         break;
 
-                    serviceResponse = await _dynamoService.List(user.HouseholdId, storageId);
+                    serviceResponse = await _dynamoService.List(user.CurrentHousehold, storageId);
                     break;
                 }
                 else if (path == "invite")
@@ -89,12 +89,12 @@ public class Function
                     };
                 }
 
-                serviceResponse = await _dynamoService.List(user.HouseholdId);
+                serviceResponse = await _dynamoService.List(user.CurrentHousehold);
                 break;
             case "PUT":
                 user = await GetUserInfo(key);
 
-                if (string.IsNullOrEmpty(user.HouseholdId))
+                if (string.IsNullOrEmpty(user.CurrentHousehold))
                     break;
 
                 if(path == "invite")
@@ -142,32 +142,32 @@ public class Function
                 }
                 else if (path == "household" && request.QueryStringParameters.TryGetValue("switch", out var switchHousehold))
                 {
-                    var householdResponse = await _dynamoService.List(user.HouseholdId);
+                    var householdResponse = await _dynamoService.List(user.CurrentHousehold);
                     var currentHouseholdId = JsonConvert.DeserializeObject<List<Household>>(householdResponse.Message)?.First();
-                    var altHouseholdId = currentHouseholdId?.Users.Where(u => u.Email == user.Email).First().HouseholdId;
+                    var altHouseholdId = currentHouseholdId?.Users.Where(u => u.Email == user.Email).First().CurrentHousehold;
 
                     serviceResponse.Message = await this.UpdateUserHousehold(user, altHouseholdId);
                     serviceResponse.Success = true;
                     break;
                 }
 
-                serviceResponse = await _dynamoService.Put(user.HouseholdId, request.Body);
+                serviceResponse = await _dynamoService.Put(user.CurrentHousehold, request.Body);
                 break;
             case "DELETE":
                 if(request.QueryStringParameters != null && request.QueryStringParameters.TryGetValue("id", out var id))
                 {
                     user = await GetUserInfo(key);
 
-                    if (string.IsNullOrEmpty(user.HouseholdId))
+                    if (string.IsNullOrEmpty(user.CurrentHousehold))
                         break;
 
                     if(path == "storage")
                     {
-                        serviceResponse = await _dynamoService.DeleteStorage(user.HouseholdId, id);
+                        serviceResponse = await _dynamoService.DeleteStorage(user.CurrentHousehold, id);
                         break;
                     }
 
-                    serviceResponse = await _dynamoService.Delete(user.HouseholdId, id);
+                    serviceResponse = await _dynamoService.Delete(user.CurrentHousehold, id);
                 }
                 break;
         }
@@ -183,6 +183,8 @@ public class Function
 
     private async Task<User> GetUserInfo(string key)
     {
+        IDynamoService userService = new DynamoService<User>(User.Identifier);
+
         var userInfoRequest = new HttpRequestMessage(HttpMethod.Get, "https://foodtracker.auth.eu-west-2.amazoncognito.com/oauth2/userInfo");
         userInfoRequest.Headers.Add("Authorization", key);
 
@@ -190,10 +192,17 @@ public class Function
         response.EnsureSuccessStatusCode();
         var user = JsonConvert.DeserializeObject<User>(await response.Content.ReadAsStringAsync());
 
-        if (string.IsNullOrEmpty(user.HouseholdId))
+        var userResponse = await userService.GetUser(user.Email);
+
+        if (userResponse.Success)
+        {
+            user.Id = JsonConvert.DeserializeObject<User>(userResponse.Message).Id;
+        }
+
+        if (string.IsNullOrEmpty(user.CurrentHousehold))
         {
             var household = await UpdateUserHousehold(user);
-            user.HouseholdId = household;
+            user.CurrentHousehold = household;
         }
 
         return user;
@@ -203,6 +212,7 @@ public class Function
     {
         var household = new Household();
         IDynamoService houseService = new DynamoService<Household>(Household.Identifier);
+        IDynamoService userService = new DynamoService<User>(User.Identifier);
 
         if (id is null)
         {
@@ -225,7 +235,7 @@ public class Function
 
             if (household.Users.Any(u => u.Email == user.Email))
             {
-                household.Users.Where(u => u.Email == user.Email).First().HouseholdId = user.HouseholdId;
+                household.Users.Where(u => u.Email == user.Email).First().CurrentHousehold = user.CurrentHousehold;
             }
             else
             {
@@ -233,6 +243,16 @@ public class Function
             }
         }
         
+        if (!user.Households.Any(h => h.Id == household.Id))
+        {
+            user.Households.Add(new UserHousehold
+            {
+                Id = household.Id,
+                HouseholdId = household.Id,
+                Name = household.Name,
+                IsAdmin = user.IsHouseholdAdmin
+            });
+        }
 
         AmazonCognitoIdentityProviderClient cognitoClient = new();
         AdminUpdateUserAttributesRequest request = new()
@@ -255,6 +275,13 @@ public class Function
 
         
         await houseService.Put(household.Id, JsonConvert.SerializeObject(household).ToString());
+
+        if (user.Id is null)
+        {
+            user.Id = $"user-{Guid.NewGuid()}";
+        }
+
+        await userService.Put(household.Id, JsonConvert.SerializeObject(user).ToString());
 
         if (response.HttpStatusCode == HttpStatusCode.OK)
         {

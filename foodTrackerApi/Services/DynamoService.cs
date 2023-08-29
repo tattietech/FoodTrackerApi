@@ -141,16 +141,16 @@ namespace foodTrackerApi.Services
             }
         }
 
-        public async Task<DynamoServiceResponse> GetInvites(string email)
+        public async Task<DynamoServiceResponse> GetInvites(string to)
         {
             QueryRequest queryRequest = new QueryRequest
             {
                 TableName = tableName,
                 IndexName = "household-invite-index",
-                KeyConditionExpression = "email = :email",
+                KeyConditionExpression = "to = :to",
                 ExpressionAttributeValues = new Dictionary<string, AttributeValue>
                     {
-                        {":email", new AttributeValue { S =  email}},
+                        {":to", new AttributeValue { S =  to}},
                     },
                 ScanIndexForward = true
             };
@@ -168,6 +168,33 @@ namespace foodTrackerApi.Services
             }
 
             return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(items));
+        }
+
+        public async Task<DynamoServiceResponse> GetUser(string email)
+        {
+            QueryRequest queryRequest = new QueryRequest
+            {
+                TableName = tableName,
+                IndexName = "user-index",
+                KeyConditionExpression = "email = :email",
+                ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+                    {
+                        {":email", new AttributeValue { S =  email}},
+                    },
+                ScanIndexForward = true
+            };
+
+            var dbResponse = await client.QueryAsync(queryRequest);
+
+            if (dbResponse.Items.Count == 0)
+            {
+                return DynamoServiceResponse.ReturnFailure("No user found");
+            }
+
+            var doc = Document.FromAttributeMap(dbResponse.Items.FirstOrDefault());
+            var user = context.FromDocument<T>(doc);
+
+            return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(user));
         }
     }
 }
