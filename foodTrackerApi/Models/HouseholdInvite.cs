@@ -9,8 +9,8 @@ namespace foodTrackerApi.Models
 {
     public class HouseholdInvite : DynamoBaseModel
     {
-        [DynamoDBProperty("email")]
-        public string To { get; set; }
+        [DynamoDBProperty("recipient")]
+        public string Recipient { get; set; }
 
         [DynamoDBProperty("accepted")]
         public bool Accepted { get; set; }

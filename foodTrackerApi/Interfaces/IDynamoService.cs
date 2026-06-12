@@ -20,6 +20,10 @@ namespace foodTrackerApi.Interfaces
 
         Task<DynamoServiceResponse> GetInvites(string email);
 
-        Task<DynamoServiceResponse> GetUser(string email);
+        Task<DynamoServiceResponse> GetUserByEmail(string email);
+
+        Task<DynamoServiceResponse> GetHousehold(string id);
+
+        Task<DynamoServiceResponse> GetFood(string storageid);
     }
 }

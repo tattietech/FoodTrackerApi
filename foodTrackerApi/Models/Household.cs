@@ -12,7 +12,10 @@ namespace foodTrackerApi.Models
         [DynamoDBProperty("name")]
         public string Name { get; set; }
 
-        [DynamoDBProperty("users")]
+        [DynamoDBProperty("userids")]
+        public List<string> UserIds { get; set; }
+
+        [DynamoDBIgnore]
         public List<User> Users { get; set; }
 
         public static string Identifier => "household";

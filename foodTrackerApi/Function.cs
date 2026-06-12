@@ -7,6 +7,7 @@ using foodTrackerApi.Interfaces;
 using foodTrackerApi.Models;
 using foodTrackerApi.Services;
 using Newtonsoft.Json;
+using System.ComponentModel;
 using System.Net;
 
 // Assembly attribute to enable the Lambda function's JSON input to be converted into a .NET class.
@@ -63,7 +64,7 @@ public class Function
             case "GET":
                 user = await GetUserInfo(key);
 
-                if (string.IsNullOrEmpty(user.CurrentHousehold))
+                if (string.IsNullOrEmpty(user.HouseholdId))
                     break;
 
                 if (path == "food")
@@ -72,7 +73,7 @@ public class Function
                     if (!gotStorage)
                         break;
 
-                    serviceResponse = await _dynamoService.List(user.CurrentHousehold, storageId);
+                    serviceResponse = await _dynamoService.GetFood(storageId);
                     break;
                 }
                 else if (path == "invite")
@@ -88,13 +89,23 @@ public class Function
                         Body = JsonConvert.SerializeObject(user)
                     };
                 }
+                else if (path == "household")
+                {
+                    serviceResponse = await _dynamoService.GetHousehold(user.CurrentHousehold);
+                    break;
+                }
+                else if (path == "storage")
+                {
+                    serviceResponse = await _dynamoService.List(user.CurrentHousehold);
+                    break;
+                }
+                
 
-                serviceResponse = await _dynamoService.List(user.CurrentHousehold);
                 break;
             case "PUT":
                 user = await GetUserInfo(key);
 
-                if (string.IsNullOrEmpty(user.CurrentHousehold))
+                if (string.IsNullOrEmpty(user.HouseholdId))
                     break;
 
                 if(path == "invite")
@@ -142,11 +153,7 @@ public class Function
                 }
                 else if (path == "household" && request.QueryStringParameters.TryGetValue("switch", out var switchHousehold))
                 {
-                    var householdResponse = await _dynamoService.List(user.CurrentHousehold);
-                    var currentHouseholdId = JsonConvert.DeserializeObject<List<Household>>(householdResponse.Message)?.First();
-                    var altHouseholdId = currentHouseholdId?.Users.Where(u => u.Email == user.Email).First().CurrentHousehold;
-
-                    serviceResponse.Message = await this.UpdateUserHousehold(user, altHouseholdId);
+                    serviceResponse.Message = await this.UpdateUserHousehold(user, switchHousehold);
                     serviceResponse.Success = true;
                     break;
                 }
@@ -158,7 +165,7 @@ public class Function
                 {
                     user = await GetUserInfo(key);
 
-                    if (string.IsNullOrEmpty(user.CurrentHousehold))
+                    if (string.IsNullOrEmpty(user.HouseholdId))
                         break;
 
                     if(path == "storage")
@@ -192,16 +199,17 @@ public class Function
         response.EnsureSuccessStatusCode();
         var user = JsonConvert.DeserializeObject<User>(await response.Content.ReadAsStringAsync());
 
-        var userResponse = await userService.GetUser(user.Email);
+        var userResponse = await userService.GetUserByEmail(user.Email);
 
         if (userResponse.Success)
         {
-            user.Id = JsonConvert.DeserializeObject<User>(userResponse.Message).Id;
+            user = JsonConvert.DeserializeObject<User>(userResponse.Message);
         }
 
-        if (string.IsNullOrEmpty(user.CurrentHousehold))
+        if (string.IsNullOrEmpty(user.HouseholdId))
         {
             var household = await UpdateUserHousehold(user);
+            user.HouseholdId = household;
             user.CurrentHousehold = household;
         }
 
@@ -210,48 +218,49 @@ public class Function
 
     private async Task<string> UpdateUserHousehold(User user, string? id = null)
     {
+        LambdaLogger.Log($"UPDATEUSERHOUSEHOLD: userId = {user.Id} AND id = {id}");
         var household = new Household();
         IDynamoService houseService = new DynamoService<Household>(Household.Identifier);
         IDynamoService userService = new DynamoService<User>(User.Identifier);
 
+        var userIsAdmin = false;
+
+        user.Id ??= user.GenerateId();
+
         if (id is null)
         {
+            // on first log in create household
             id = $"household-{Guid.NewGuid()}";
-            user.IsHouseholdAdmin = true;
+            userIsAdmin = true;
 
             household = new Household
             {
                 Id = id,
                 HouseholdId = id,
                 Name = $"{user.GivenName}'s house",
-                Users = new List<User>() { user }
+                UserIds = new List<string>() { user.Id }
             };
+
+            user.Households.Add(new UserHousehold { Id = id, Name = household.Name});
+            user.HouseholdsAsAdmin.Add(household.Id);
+            user.HouseholdId = household.Id;
+            user.CurrentHousehold = household.Id;
+
+            household.UserIds = new List<string>() { user.Id };
         }
         else
         {
-            user.IsHouseholdAdmin = false;
-            var householdResponse = await houseService.List(id);
+            // switching household
+            var householdResponse = await houseService.List(id, id);
             household = JsonConvert.DeserializeObject<List<Household>>(householdResponse.Message)?.First();
 
-            if (household.Users.Any(u => u.Email == user.Email))
+            if (!household.UserIds.Contains(user.Id))
             {
-                household.Users.Where(u => u.Email == user.Email).First().CurrentHousehold = user.CurrentHousehold;
+                household?.UserIds.Add(user.Id);
+                user.Households.Add(new UserHousehold { Id = id, Name = household.Name });
             }
-            else
-            {
-                household?.Users.Add(user);
-            }
-        }
-        
-        if (!user.Households.Any(h => h.Id == household.Id))
-        {
-            user.Households.Add(new UserHousehold
-            {
-                Id = household.Id,
-                HouseholdId = household.Id,
-                Name = household.Name,
-                IsAdmin = user.IsHouseholdAdmin
-            });
+
+            user.CurrentHousehold = household.Id;
         }
 
         AmazonCognitoIdentityProviderClient cognitoClient = new();
@@ -276,12 +285,7 @@ public class Function
         
         await houseService.Put(household.Id, JsonConvert.SerializeObject(household).ToString());
 
-        if (user.Id is null)
-        {
-            user.Id = $"user-{Guid.NewGuid()}";
-        }
-
-        await userService.Put(household.Id, JsonConvert.SerializeObject(user).ToString());
+        await userService.Put(user.HouseholdId, JsonConvert.SerializeObject(user).ToString());
 
         if (response.HttpStatusCode == HttpStatusCode.OK)
         {

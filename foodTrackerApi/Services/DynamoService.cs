@@ -26,23 +26,27 @@ namespace foodTrackerApi.Services
             table = Table.LoadTable(client, "food-tracker-db");
         }
 
-        private async Task<List<T>> ListItems<T>(string household, string? storageId = null)
+        private async Task<List<T>> ListItems<T>(string household, string? id = null)
         {
             QueryRequest request = new QueryRequest
             {
                 TableName = tableName,
-                KeyConditionExpression = "householdId = :householdId AND begins_with(id, :idStart)",
+                KeyConditionExpression = "householdId = :householdId",
                 ExpressionAttributeValues = new Dictionary<string, AttributeValue>
                     {
-                        {":householdId", new AttributeValue { S =  household.ToString()}},
-                        {":idStart", new AttributeValue { S =  identifier} }
+                        {":householdId", new AttributeValue { S =  household.ToString()}}
                     }
             };
 
-            if (!string.IsNullOrEmpty(storageId))
+            if (!string.IsNullOrEmpty(id))
             {
-                request.FilterExpression = "storageid = :storageId";
-                request.ExpressionAttributeValues.Add(":storageId", new AttributeValue { S = storageId });
+                request.KeyConditionExpression = "householdId = :householdId AND id = :id";
+                request.ExpressionAttributeValues.Add(":id", new AttributeValue { S = id });
+            }
+            else
+            {
+                request.KeyConditionExpression = "householdId = :householdId AND begins_with(id, :idStart)";
+                request.ExpressionAttributeValues.Add(":idStart", new AttributeValue { S = identifier });
             }
 
             var dbResponse = await client.QueryAsync(request);
@@ -59,11 +63,11 @@ namespace foodTrackerApi.Services
             return items;
         }
 
-        public async Task<DynamoServiceResponse> List(string household, string? storageId = null)
+        public async Task<DynamoServiceResponse> List(string household, string? id = null)
         {
             try
             {
-                var items = await ListItems<T>(household, storageId);
+                var items = await ListItems<T>(household, id);
                 return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(items));
             }
             catch(Exception ex)
@@ -141,16 +145,16 @@ namespace foodTrackerApi.Services
             }
         }
 
-        public async Task<DynamoServiceResponse> GetInvites(string to)
+        public async Task<DynamoServiceResponse> GetFood(string storageid)
         {
             QueryRequest queryRequest = new QueryRequest
             {
                 TableName = tableName,
-                IndexName = "household-invite-index",
-                KeyConditionExpression = "to = :to",
+                IndexName = "food-index",
+                KeyConditionExpression = "storageid = :storageid",
                 ExpressionAttributeValues = new Dictionary<string, AttributeValue>
                     {
-                        {":to", new AttributeValue { S =  to}},
+                        {":storageid", new AttributeValue { S =  storageid}},
                     },
                 ScanIndexForward = true
             };
@@ -170,7 +174,36 @@ namespace foodTrackerApi.Services
             return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(items));
         }
 
-        public async Task<DynamoServiceResponse> GetUser(string email)
+        public async Task<DynamoServiceResponse> GetInvites(string recipient)
+        {
+            QueryRequest queryRequest = new QueryRequest
+            {
+                TableName = tableName,
+                IndexName = "recipient-index",
+                KeyConditionExpression = "recipient = :recipient",
+                ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+                    {
+                        {":recipient", new AttributeValue { S =  recipient}},
+                    },
+                ScanIndexForward = true
+            };
+
+            var dbResponse = await client.QueryAsync(queryRequest);
+
+            List<T> items = new();
+
+            foreach (var item in dbResponse.Items)
+            {
+                var doc = Document.FromAttributeMap(item);
+                var mappedItem = context.FromDocument<T>(doc);
+
+                items.Add(mappedItem);
+            }
+
+            return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(items));
+        }
+
+        public async Task<DynamoServiceResponse> GetUserByEmail(string email)
         {
             QueryRequest queryRequest = new QueryRequest
             {
@@ -195,6 +228,44 @@ namespace foodTrackerApi.Services
             var user = context.FromDocument<T>(doc);
 
             return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(user));
+        }
+
+        private async Task<User> GetUserById(string id)
+        {
+            QueryRequest queryRequest = new QueryRequest
+            {
+                TableName = tableName,
+                IndexName = "id-index",
+                KeyConditionExpression = "id = :id",
+                ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+                    {
+                        {":id", new AttributeValue { S =  id}},
+                    },
+                ScanIndexForward = true
+            };
+
+            var dbResponse = await client.QueryAsync(queryRequest);
+
+            var doc = Document.FromAttributeMap(dbResponse.Items.FirstOrDefault());
+            return context.FromDocument<User>(doc);
+        }
+
+        public async Task<DynamoServiceResponse> GetHousehold(string id)
+        {
+            var householdResponse = await ListItems<Household>(id);
+            var household = householdResponse.First();
+            household.Users = new List<User>();
+            foreach (var userId in household.UserIds)
+            {
+                var user = await GetUserById(userId);
+
+                if (user != null)
+                {
+                    household.Users.Add(user);
+                }
+            }
+
+            return DynamoServiceResponse.ReturnSuccess(JsonConvert.SerializeObject(household));
         }
     }
 }
